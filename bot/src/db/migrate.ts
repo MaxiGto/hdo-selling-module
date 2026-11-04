@@ -136,6 +136,22 @@ CREATE TABLE IF NOT EXISTS bot_events (
   created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS bot_events_type_created_idx ON bot_events (event_type, created_at);
+
+-- Cada intento de envío de la difusión de listas de precios. Solo cuenta como enviado
+-- (enviado / entregado / leido) cuando WhatsApp confirmó el mensaje, no cuando Chatwoot lo creó.
+CREATE TABLE IF NOT EXISTS price_list_sends (
+  id                  SERIAL PRIMARY KEY,
+  contact_id          INTEGER NOT NULL REFERENCES contacts(id),
+  categoria           TEXT NOT NULL,
+  template_name       TEXT NOT NULL,
+  conversation_id     INTEGER,
+  chatwoot_message_id INTEGER,
+  status              TEXT NOT NULL,
+  error               TEXT,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  verified_at         TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS price_list_sends_contact_idx ON price_list_sends (contact_id, categoria, created_at);
 `;
 
 export async function runMigrations(): Promise<void> {
