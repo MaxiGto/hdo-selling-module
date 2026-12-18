@@ -253,6 +253,9 @@ async function getAudience(priceLists: string[], isTest: boolean): Promise<Targe
        FROM contacts
        WHERE price_list_number = ANY($1::text[])
          AND phone_normalized IS NOT NULL AND phone_normalized <> ''
+         -- Baja pedida por el cliente en cualquiera de sus perfiles (C o X).
+         AND NOT EXISTS (SELECT 1 FROM contacts b
+                         WHERE b.phone_normalized = contacts.phone_normalized AND b.broadcast_unsubscribed)
        ORDER BY phone_normalized, (tango_id LIKE 'C%') DESC, tango_id
      ) a ORDER BY name`,
     [priceLists],

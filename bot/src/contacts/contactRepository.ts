@@ -41,6 +41,8 @@ export async function getAudienceByDeliveryDay(day: DeliveryDay): Promise<Contac
        AND opt_out = FALSE
        AND phone_normalized IS NOT NULL
        AND phone_normalized <> ''
+       AND NOT EXISTS (SELECT 1 FROM contacts b
+                       WHERE b.phone_normalized = contacts.phone_normalized AND b.broadcast_unsubscribed)
      ORDER BY phone_normalized, (tango_id LIKE 'C%') DESC, tango_id`,
   );
   return rows.map((r) => ({

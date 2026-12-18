@@ -77,6 +77,10 @@ ALTER TABLE contacts ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE contacts ADD COLUMN IF NOT EXISTS address TEXT;
 ALTER TABLE contacts ADD COLUMN IF NOT EXISTS city TEXT;
 ALTER TABLE contacts ADD COLUMN IF NOT EXISTS postal_code TEXT;
+-- Baja pedida por el cliente (ej. negocio cerrado): no recibe ninguna difusión ni lista de precios.
+-- Distinto de opt_out, que el bot activa solo cuando no responde a difusion_1. El sync no lo pisa.
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS broadcast_unsubscribed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS broadcast_unsubscribed_reason TEXT;
 CREATE EXTENSION IF NOT EXISTS unaccent;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
