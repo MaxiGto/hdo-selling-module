@@ -15,17 +15,17 @@ export type AgentResult =
 const TOOL_DERIVAR: any = {
   name: "derivar_a_asesor",
   description:
-    "Deriva la conversación a un asesor humano. Usá esta herramienta (no solo lo menciones en el texto) cuando el cliente pide algo fuera del scope del bot: formas de pago, envíos, estado de pedido anterior, reclamos, devoluciones, dudas sobre propiedades de productos, o cuando el cliente está molesto. También usala cuando el cliente confirmó su pedido y ya no quiere agregar más ítems, o cuando un producto no aparece en el catálogo.",
+    "Deriva la conversación a un asesor humano. Usá esta herramienta (no solo lo menciones en el texto) cuando el cliente pide algo fuera del scope del bot: formas de pago, envíos, estado de pedido anterior, reclamos, devoluciones, dudas sobre propiedades de productos, o cuando el cliente está molesto. También usala cuando el cliente confirmó su pedido y ya no quiere agregar más ítems, cuando un producto no aparece en el catálogo, o cuando un producto pedido no tiene stock suficiente (sin ofrecer otro en su lugar).",
   parameters: {
     type: SchemaType.OBJECT,
     properties: {
       motivo: {
         type: SchemaType.STRING,
-        description: "Nota interna de una línea (ej.: 'pedido completo', 'cliente molesto', 'producto no encontrado')",
+        description: "Nota interna de una línea (ej.: 'pedido completo', 'cliente molesto', 'producto no encontrado', 'falta de stock: romero x 500g')",
       },
       mensaje: {
         type: SchemaType.STRING,
-        description: "Mensaje de despedida para el cliente, cálido y breve (máx. 2 oraciones)",
+        description: "Mensaje de despedida para el cliente, formal, tratándolo de usted, y cordial (máx. 2 oraciones). Si es por falta de stock, tiene que decir qué producto pedido no tiene stock suficiente, sin mencionar otros productos.",
       },
     },
     required: ["motivo", "mensaje"],
@@ -36,7 +36,7 @@ const TOOL_DERIVAR: any = {
 const TOOL_CREAR_PEDIDO: any = {
   name: "crear_pedido",
   description:
-    "Crea el pedido en Tango cuando el cliente confirmó todos los ítems. Usá esta herramienta SOLO después de haber validado el stock de cada producto con consultar_stock y de que el cliente confirmó el pedido explícitamente. Después de crear el pedido exitoso, derivá al asesor para coordinar entrega y pago.",
+    "Crea el pedido en Tango cuando el cliente confirmó todos los ítems. Usá esta herramienta SOLO después de haber validado que hay stock suficiente de cada producto con consultar_stock y de que el cliente confirmó el pedido explícitamente. Después de crear el pedido exitoso, derivá al asesor para coordinar entrega y pago.",
   parameters: {
     type: SchemaType.OBJECT,
     properties: {
@@ -141,13 +141,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
-// Frases en las que la IA da por hecho que el pedido quedó cargado ("tu pedido ya fue registrado",
-// "quedó ingresado tu pedido", "ya cargué tu pedido"). No toma futuros ni condicionales ("queda registrado
-// cuando confirmes"), que son parte normal de la conversación.
+// Frases en las que la IA da por hecho que el pedido quedó cargado ("su pedido ya fue registrado",
+// "quedó ingresado su pedido", "ya cargué su pedido"). No toma futuros, condicionales ni subjuntivos
+// ("queda registrado cuando confirme", "¿desea que registre su pedido?"), que son parte normal de la conversación.
 const ORDER_CLAIM_PATTERNS = [
   /\bpedido\b[^.!?\n]{0,60}?\b(ya\s+)?(fue|qued[oó]|est[aá]|ha\s+sido)\s+(correctamente\s+|exitosamente\s+|bien\s+)?(registrad|ingresad|cargad|cread|generad|procesad)[oa]s?\b/i,
-  /\b(fue|qued[oó]|est[aá])\s+(correctamente\s+|exitosamente\s+)?(registrad|ingresad|cargad|cread|generad)[oa]\s+(tu|el)\s+pedido\b/i,
-  /\b(registr[eé]|ingres[eé]|cargu[eé]|cre[eé]|gener[eé])\s+(tu|el)\s+pedido\b/i,
+  /\b(fue|qued[oó]|est[aá])\s+(correctamente\s+|exitosamente\s+)?(registrad|ingresad|cargad|cread|generad)[oa]\s+(tu|su|el)\s+pedido\b/i,
+  /\b(registré|ingresé|cargué|creé|generé)\s+(tu|su|el)\s+pedido\b/i,
+  /\bse\s+(registró|ingresó|cargó|creó|generó)\s+(correctamente\s+|exitosamente\s+)?(tu|su|el)\s+pedido\b/i,
+  /\b(he|hemos)\s+(registrado|ingresado|cargado|creado|generado)\s+(correctamente\s+|exitosamente\s+)?(tu|su|el)\s+pedido\b/i,
 ];
 
 export function claimsOrderRegistered(text: string): boolean {
@@ -207,7 +209,7 @@ export async function generateReply(
         motivo: createdOrderId
           ? `IA no disponible después de crear el pedido ${createdOrderId}`
           : "IA no disponible (Gemini y Claude)",
-        mensaje: "Estamos con una demora técnica, te paso con un asesor para que te ayude 🙌",
+        mensaje: "En este momento tenemos una demora técnica. Lo comunico con un asesor para que pueda ayudarlo.",
       };
     }
 
@@ -226,7 +228,7 @@ export async function generateReply(
       return {
         type: "handoff",
         motivo: args.motivo ?? "sin motivo",
-        mensaje: args.mensaje ?? "Te paso con un asesor ahora mismo 🙌",
+        mensaje: args.mensaje ?? "Lo comunico con un asesor, que continuará con su consulta.",
       };
     }
 
@@ -266,7 +268,7 @@ export async function generateReply(
         return {
           type: "handoff",
           motivo: "error al crear pedido: sin ID de contacto",
-          mensaje: "Hubo un problema técnico al registrar tu pedido. Te paso con un asesor.",
+          mensaje: "Tuvimos un inconveniente técnico al registrar su pedido. Lo comunico con un asesor para que lo ayude.",
         };
       }
 
@@ -294,6 +296,20 @@ export async function generateReply(
         continue;
       }
 
+      // Sin stock suficiente no se crea el pedido aunque la IA lo intente: el asesor ve con el cliente
+      // cómo completarlo.
+      const short = args.items.filter((i) => catalog.get(i.sku_code.trim().toUpperCase())!.available < i.cantidad);
+      if (short.length > 0) {
+        const faltantes = short.map((i) => catalog.get(i.sku_code.trim().toUpperCase())!.description).join(", ");
+        const resumen = args.items.map((i) => `${i.cantidad} x ${i.description}`).join(", ");
+        console.warn(`[agent] conv. ${conversationId}: crear_pedido sin stock suficiente de ${faltantes}, se deriva`);
+        return {
+          type: "handoff",
+          motivo: `falta de stock: ${faltantes}. Pedido NO creado. Ítems: ${resumen}`,
+          mensaje: `Le informo que en este momento no contamos con stock suficiente de ${faltantes}. Lo comunico con un asesor, que lo ayudará a completar su pedido.`,
+        };
+      }
+
       const orderItems: OrderItem[] = args.items.map((i) => {
         const product = catalog.get(i.sku_code.trim().toUpperCase())!;
         return {
@@ -317,7 +333,7 @@ export async function generateReply(
           return {
             type: "handoff",
             motivo: `Pedido NO creado en Tango (${orderResult.error}). Ítems: ${resumen}`,
-            mensaje: "Tuve un problema al cargar tu pedido en el sistema. Te paso con un asesor para que lo ingrese y te confirme 🙌",
+            mensaje: "Tuvimos un inconveniente al cargar su pedido en el sistema. Lo comunico con un asesor para que lo ingrese y se lo confirme.",
           };
         }
         createdOrderId = String(orderResult.orderId);
@@ -334,7 +350,7 @@ export async function generateReply(
         return {
           type: "handoff",
           motivo: "error técnico al crear pedido en Tango",
-          mensaje: "Hubo un problema al registrar tu pedido. Te paso con un asesor para confirmarlo.",
+          mensaje: "Tuvimos un inconveniente al registrar su pedido. Lo comunico con un asesor para confirmarlo.",
         };
       }
     }
@@ -356,7 +372,7 @@ export async function generateReply(
         return {
           type: "handoff",
           motivo: "error en validación de stock",
-          mensaje: "Te paso con un asesor para que te confirme la disponibilidad de los productos.",
+          mensaje: "Lo comunico con un asesor para que le confirme la disponibilidad de los productos.",
         };
       }
 
@@ -381,17 +397,17 @@ export async function generateReply(
         motivo: orderEnabled
           ? "La IA dijo que el pedido quedó registrado pero no se creó en Tango: cargarlo manualmente"
           : "Pedido tomado por chat: cargarlo manualmente",
-        mensaje: "¡Gracias! Ya tengo tu pedido anotado. Te paso con un asesor para que lo cargue y te confirme 🙌",
+        mensaje: "Muchas gracias. Ya tomé nota de su pedido. Lo comunico con un asesor para que lo cargue y se lo confirme.",
       };
     }
     return {
       type: "reply",
-      content: modelStep.text || "Disculpá, no pude generar una respuesta. Te paso con un asesor.",
+      content: modelStep.text || "Disculpe, no pude generar una respuesta. Lo comunico con un asesor.",
     };
   }
 
   return {
     type: "reply",
-    content: "Disculpá, no pude procesar tu consulta. Te paso con un asesor.",
+    content: "Disculpe, no pude procesar su consulta. Lo comunico con un asesor.",
   };
 }

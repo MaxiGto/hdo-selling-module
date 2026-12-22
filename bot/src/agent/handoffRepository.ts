@@ -8,11 +8,13 @@ export async function isHandedOff(conversationId: number): Promise<boolean> {
   return (res.rowCount ?? 0) > 0;
 }
 
-export async function markHandedOff(conversationId: number, motivo: string): Promise<void> {
-  await pool.query(
+// Devuelve false si la conversación ya estaba derivada.
+export async function markHandedOff(conversationId: number, motivo: string): Promise<boolean> {
+  const res = await pool.query(
     "INSERT INTO handoffs (conversation_id, motivo) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     [conversationId, motivo],
   );
+  return (res.rowCount ?? 0) > 0;
 }
 
 // Llamado cuando el asesor resuelve la conversación: el bot vuelve a estar activo

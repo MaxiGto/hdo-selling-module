@@ -10,6 +10,13 @@ import { logBotEvent } from "../metrics/botEventsRepository.js";
 // Idempotencia básica: evita procesar el mismo message.id dos veces en el mismo proceso.
 const processedMessageIds = new Set<number>();
 
+// Adjuntos (file_type de Chatwoot) que el bot no puede interpretar y pasa a un asesor.
+const HANDOFF_ATTACHMENTS: Record<string, { motivo: string; recibido: string } | undefined> = {
+  image: { motivo: "el cliente envió una foto", recibido: "su imagen" },
+  file:  { motivo: "el cliente envió un archivo", recibido: "su archivo" },
+  audio: { motivo: "el cliente envió un audio", recibido: "su audio" },
+};
+
 // Webhook del Agent Bot de Chatwoot.
 // ACK rápido (200) + procesamiento async, sin colas.
 export function handleChatwootWebhook(req: Request, res: Response): void {
@@ -86,8 +93,9 @@ async function processEvent(payload: any): Promise<void> {
     if (typeof conversationId !== "number") return;
 
     const content: string = String(payload?.content ?? "").trim();
-    const hasAttachment =
-      Array.isArray(payload?.attachments) && payload.attachments.length > 0;
+    const attachmentTypes: string[] = Array.isArray(payload?.attachments)
+      ? payload.attachments.map((a: { file_type?: unknown }) => String(a?.file_type ?? ""))
+      : [];
 
     // Asegura que la conversación esté "open" para todos los mensajes entrantes
     openConversation(conversationId);
@@ -112,11 +120,31 @@ async function processEvent(payload: any): Promise<void> {
       return;
     }
 
-    // Mensaje sin texto (audio, imagen, documento, sticker, etc.)
-    if (!content && hasAttachment) {
+    // Foto, audio o archivo (Excel, PDF, etc.), con o sin texto: el bot no puede leerlo, lo toma un asesor.
+    // Se marca antes de responder: varias fotos juntas llegan como mensajes separados y solo la
+    // primera tiene que avisarle al cliente.
+    const attachment = attachmentTypes.map((t) => HANDOFF_ATTACHMENTS[t]).find(Boolean);
+    if (attachment) {
+      const { motivo, recibido } = attachment;
+      if (!await markHandedOff(conversationId, motivo)) return;
+      void logBotEvent("derivacion_bot", {
+        conversationId,
+        chatwootContactId: typeof chatwootContactId === "number" ? chatwootContactId : null,
+        detail: motivo,
+      });
+      console.log(`[bot] conv. ${conversationId} derivada: ${motivo}`);
       await sendMessage(
         conversationId,
-        "Para armar tu pedido necesito que me lo pases por escrito, con el nombre del producto y la cantidad. ¿Me lo mandás en texto? ✍️",
+        `Muchas gracias. Recibimos ${recibido} correctamente. Lo comunico con un asesor, que lo revisará y continuará con su atención.`,
+      );
+      return;
+    }
+
+    // Otros mensajes sin texto (video, ubicación, contacto, etc.)
+    if (!content && attachmentTypes.length > 0) {
+      await sendMessage(
+        conversationId,
+        "Le agradecemos su mensaje. Por este medio no me es posible ver ese tipo de contenido. ¿Podría indicarme su consulta o su pedido por escrito, por favor?",
       );
       return;
     }
@@ -145,6 +173,12 @@ async function processEvent(payload: any): Promise<void> {
     }
 
     const result = await generateReply(conversationId, content, clientCategory, chatwootContactId ?? null, orderCreationEnabled);
+
+    // Mientras la IA pensaba, la conversación se pudo derivar (ej. "le paso el pedido" y enseguida una foto).
+    if (result.type === "reply" && await isHandedOff(conversationId)) {
+      console.log(`[bot] conv. ${conversationId} derivada mientras se generaba la respuesta, no se envía`);
+      return;
+    }
 
     if (result.type === "handoff") {
       await sendMessage(conversationId, result.mensaje);

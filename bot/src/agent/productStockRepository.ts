@@ -57,18 +57,25 @@ export async function searchStock(query: string): Promise<StockResult[]> {
   }));
 }
 
-// Resuelve SKUs contra el catálogo (ignora mayúsculas/espacios). Devuelve el SKU y el
-// tango_id reales de la base: nunca confiamos en los que arma el modelo.
+// Resuelve SKUs contra el catálogo (ignora mayúsculas/espacios). Devuelve el SKU, el
+// tango_id y el stock reales de la base: nunca confiamos en los que arma el modelo.
 export async function findProductsBySku(
   skuCodes: string[],
-): Promise<Map<string, { skuCode: string; tangoId: number | null; description: string }>> {
+): Promise<Map<string, { skuCode: string; tangoId: number | null; description: string; available: number }>> {
   const normalized = skuCodes.map((s) => s.trim().toUpperCase());
-  const { rows } = await pool.query<{ sku_code: string; tango_id: number | null; description: string }>(
-    `SELECT sku_code, tango_id, description FROM product_stock_cache WHERE UPPER(sku_code) = ANY($1)`,
+  const { rows } = await pool.query<{
+    sku_code: string; tango_id: number | null; description: string; quantity: string; engaged_quantity: string;
+  }>(
+    `SELECT sku_code, tango_id, description, quantity, engaged_quantity FROM product_stock_cache WHERE UPPER(sku_code) = ANY($1)`,
     [normalized],
   );
   return new Map(
-    rows.map((r) => [r.sku_code.toUpperCase(), { skuCode: r.sku_code, tangoId: r.tango_id, description: r.description }]),
+    rows.map((r) => [r.sku_code.toUpperCase(), {
+      skuCode: r.sku_code,
+      tangoId: r.tango_id,
+      description: r.description,
+      available: Number(r.quantity) - Number(r.engaged_quantity),
+    }]),
   );
 }
 
@@ -81,7 +88,7 @@ export function formatStockResults(
   cantidadPedida?: number,
 ): string {
   if (results.length === 0) {
-    return `No encontré ningún producto que coincida con "${query}" en el catálogo.`;
+    return `No encontré ningún producto que coincida con "${query}" en el catálogo. Informáselo al cliente y usá derivar_a_asesor, sin ofrecer otro producto.`;
   }
   const lines = results.map((r, i) => {
     const format = r.additionalDescription ? ` (${r.additionalDescription})` : "";
@@ -95,5 +102,8 @@ export function formatStockResults(
           : "sin stock";
     return `${i + 1}. ${r.description}${format} [${r.skuCode}]: ${stockLabel}`;
   });
-  return `Candidatos para "${query}":\n${lines.join("\n")}`;
+  return (
+    `Candidatos para "${query}":\n${lines.join("\n")}\n` +
+    "Si el producto que pidió el cliente figura sin stock o con stock insuficiente, no le ofrezcas otro de esta lista: usá derivar_a_asesor."
+  );
 }
